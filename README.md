@@ -5,12 +5,15 @@ fictional Cisco-style infrastructure using a continuously running synthetic simu
 No Cisco devices, company networks, SNMP endpoints, real customer information, device
 credentials, or production services are needed or contacted.
 
-**Current release: minimal end-to-end AI + RAG demo.** The assistant answers from seven
-controlled, read-only network tools and retrieves six synthetic runbooks through pgvector.
-After an operator triggers a WAN outage, asking **What happened?** combines the actual active
-incident, affected devices, alarms and events with cited WAN troubleshooting guidance. An
-OpenAI key enables model synthesis; a deterministic grounded response keeps the local demo
-reliable without external credentials. See [AI + RAG verification](docs/AI_RAG_DEMO_VERIFICATION.md).
+**Current release: synthetic NOC monitoring and incident demo.** The dashboard includes
+network status, alarms, topology, incident scenarios, and a management report.
+
+The bundled assistant uses keyword-based routing, seven fixed read-only network tools,
+and retrieval from six synthetic runbooks. By default, it formats answers from those results
+without a language model. An optional OpenAI integration is implemented, but model-backed
+responses have not been verified in this setup. The default assistant should not be presented
+as a working generative-AI feature. See [assistant implementation notes](docs/AI_RAG_DEMO_VERIFICATION.md)
+for the original development checks.
 
 The presentation build also includes one deliberately small **Management Report — Last 24
 Hours** page. Its KPIs, executive summary, incident table, attention sites and recommendations
@@ -27,8 +30,9 @@ See [the reporting-readiness design and audit](docs/REPORTING_READINESS.md).
 
 Prerequisites: Docker Engine/Desktop with **Linux containers** and Docker Compose v2.
 Allow approximately 4 GB of available memory and several GB of disk for the first build.
-Internet is needed for initial images/packages. An OpenAI key is optional; without it the
-assistant uses the same live evidence and retrieved runbooks with a local grounded formatter.
+Internet is needed for initial images/packages. No OpenAI key is required for the dashboard
+or the default rule-based assistant. Optional model-generated responses require separate
+OpenAI configuration and verification.
 
 From this directory:
 
@@ -77,8 +81,9 @@ environment begins with 64 healthy devices and no alarms.
   database, pgvector, Redis, schema and simulator health checks.
 - Hourly duration-weighted history retained independently of raw samples, with collection
   gaps kept unknown, and incident scope/severity/detection evidence for future reports.
-- Context-aware AI Assistant with a typed seven-tool allowlist, live/documentation/mixed
-  routing, pgvector runbook retrieval, source citations and persisted chat audit records.
+- Rule-based NOC assistant with seven fixed read-only tools, keyword-based routing,
+  pgvector runbook retrieval, source citations, and persisted chat audit records.
+  Optional OpenAI responses are implemented but have not been verified in this setup.
 - One print-friendly 24-hour management report backed by duration-weighted history and current
   device/alarm state, with unsupported KPIs shown as unavailable.
 
@@ -99,9 +104,9 @@ flowchart LR
     API -->|stored links + live node state| Topology[Topology visualization]
     Redis -->|change hint| API
     API -->|authenticated SSE via Next| Browser
-    API --> AI[Assistant router: controlled tools + RAG]
-    AI -. server-side .-> OpenAI[OpenAI API]
-    AI -->|vector similarity over synthetic chunks| DB
+    API --> Assistant[Rule-based assistant: tools + runbook retrieval]
+    Assistant -. optional, unverified integration .-> OpenAI[OpenAI API]
+    Assistant -->|vector similarity over synthetic chunks| DB
 ```
 
 Next.js App Router, TypeScript, Tailwind CSS and owned shadcn/ui primitives form the UI.
@@ -372,8 +377,8 @@ the synthetic fault itself. Read-only users cannot trigger or reset incidents.
 4. Open **Topology** and **Alarms**. The router is red, Riyadh dependencies are amber,
    and reachability, packet-loss and latency alarms share one incident. The overview,
    device history and event feed update through SSE.
-5. Open **AI Assistant**, ask **What happened?**, and verify the response shows live tool
-   evidence plus citations from **Synthetic WAN Outage Troubleshooting**.
+5. Open the assistant page and ask **What happened?**. In the default rule-based mode, the
+   response is formatted from live tool results and citations from **Synthetic WAN Outage Troubleshooting**.
 6. Ask **How should I troubleshoot this?** to retrieve the runbook investigation steps.
 7. Return to **Demo controls** and click **Normal Operations** or **Reset Environment**.
    All devices return to up, related alarms resolve through recovery, and the incident closes.
@@ -406,9 +411,10 @@ Authenticated `GET /api/v1/demo/status` exposes the catalog and active incident 
 Admin-only `POST /api/v1/demo/actions` accepts a validated `scenario` name; it uses the
 existing session, role and CSRF protections. The browser proxy only permits these fixed paths.
 
-## Minimal AI and RAG architecture
+## Rule-based assistant and optional OpenAI integration
 
-`POST /api/v1/assistant/query` classifies each question as live, documentation or mixed.
+The default assistant does not use a language model. `POST /api/v1/assistant/query` uses
+keyword rules to classify each question as live, documentation or mixed.
 Live routes execute only fixed SQLAlchemy queries behind Pydantic schemas:
 `get_down_devices`, `get_degraded_devices`, `get_device_details`, `get_active_alarms`,
 `get_site_health`, `get_recent_events`, and `get_incident_summary`. Unknown tools and extra,
@@ -422,9 +428,10 @@ small-corpus embedding is intentionally scoped to the bundled demo knowledge bas
 For mixed questions the router first gathers current facts, adds the active incident kind to
 the retrieval query, and retrieves the matching runbook. If `OPENAI_API_KEY` is configured,
 the backend sends only the synthetic question, validated tool results and retrieved chunks to
-the OpenAI Responses API. `store=false` is set and the key never reaches the browser. If the
-key is absent or the request fails, a deterministic local formatter answers from the same
-evidence, so the demonstration remains available offline. The UI labels the mode, route,
+the OpenAI Responses API. `store=false` is set and the key never reaches the browser.
+This optional model-backed path has not been verified in this setup. A configured key alone
+does not establish that a model call succeeds. If the key is absent or the request fails, a
+deterministic local formatter answers from the same evidence. The UI labels the mode, route,
 tools and source sections; chat messages retain grounding metadata for local audit.
 
 Runbooks cover WAN outage, high CPU, packet loss, interface/device unreachable, core switch
@@ -457,7 +464,8 @@ This remains a local internship demo, not a production deployment:
   loss of redundancy; it is not a routing protocol or physical port-level simulation.
 - The RAG corpus is fixed and small, embeddings are local feature hashes, there is no document
   management UI or advanced retrieval evaluation, and chat sessions are single-turn in the UI.
-- OpenAI-backed synthesis requires network access and a valid key; the checked-in tests exercise
+- OpenAI-backed synthesis is optional and unverified in this setup. It requires network access,
+  a valid key, an accessible model, and a successful API response. The checked-in tests exercise
   the deterministic grounded mode and do not make paid external API calls.
 - Raw histories remain bounded; durable hourly statistics support future longer reports.
   Collection gaps, pre-upgrade history and partial-hour limitations must be disclosed.
@@ -471,7 +479,8 @@ Reserved for verified screenshots as monitoring views are delivered:
 - [ ] Device detail and historical charts
 - [ ] Alarm console and incident scenario
 - [ ] Topology during a WAN outage
-- [ ] AI explanation with live evidence and runbook citation
+- [ ] Rule-based assistant response with live evidence and runbook citations
 
-See [the implementation plan](docs/IMPLEMENTATION_PLAN.md). This release stops after the
-requested minimal AI + RAG demonstration; reporting and other later work remain unimplemented.
+See [the implementation plan](docs/IMPLEMENTATION_PLAN.md) for development history and planned work.
+The dashboard and default rule-based assistant can run without an OpenAI key; optional
+model-generated responses remain unverified in this setup.
