@@ -1,0 +1,170 @@
+name: noc-demo
+
+x-backend-env: &backend-env
+  APP_ENV: development
+  DATA_SOURCE: synthetic
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-noc_demo}
+  POSTGRES_USER: ${POSTGRES_USER:-noc_demo}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-noc_local_development_only}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-noc_redis_development_only}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  SIMULATOR_SEED: ${SIMULATOR_SEED:-2026}
+  SIMULATOR_TICK_SECONDS: ${SIMULATOR_TICK_SECONDS:-5}
+  METRIC_HISTORY_SECONDS: ${METRIC_HISTORY_SECONDS:-15}
+  METRIC_RETENTION_HOURS: ${METRIC_RETENTION_HOURS:-24}
+  SIMULATOR_INCIDENTS: ${SIMULATOR_INCIDENTS:-true}
+  INCIDENT_INTERVAL_SECONDS: ${INCIDENT_INTERVAL_SECONDS:-300}
+  INCIDENT_DURATION_SECONDS: ${INCIDENT_DURATION_SECONDS:-90}
+  DEMO_ADMIN_USERNAME: ${DEMO_ADMIN_USERNAME:-demo-admin}
+  DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-Admin-Demo-2026!}
+  DEMO_VIEWER_USERNAME: ${DEMO_VIEWER_USERNAME:-demo-viewer}
+  DEMO_VIEWER_PASSWORD: ${DEMO_VIEWER_PASSWORD:-Viewer-Demo-2026!}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5.4-mini}
+  ASSISTANT_MAX_OUTPUT_TOKENS: ${ASSISTANT_MAX_OUTPUT_TOKENS:-700}
+  FRONTEND_ORIGIN: http://localhost:${FRONTEND_PORT:-3000}
+  BACKEND_ORIGIN: http://localhost:${BACKEND_PORT:-8000}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-noc_demo}
+      POSTGRES_USER: ${POSTGRES_USER:-noc_demo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-noc_local_development_only}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    image: redis:7.4.9-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-noc_redis_development_only}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: noc-demo-backend:local
+    build:
+      context: ./backend
+      target: runtime
+    environment: *backend-env
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  seed:
+    image: noc-demo-backend:local
+    build:
+      context: ./backend
+      target: runtime
+    environment: *backend-env
+    command: ["python", "-m", "app.simulation.seed"]
+    restart: "no"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  simulator:
+    image: noc-demo-backend:local
+    build:
+      context: ./backend
+      target: runtime
+    environment: *backend-env
+    command: ["python", "-m", "app.simulation.runner"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.simulation.healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  backend:
+    image: noc-demo-backend:local
+    build:
+      context: ./backend
+      target: runtime
+    restart: unless-stopped
+    environment: *backend-env
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=8)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    image: noc-demo-frontend:local
+    build:
+      context: ./frontend
+      target: runtime
+    restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+      FRONTEND_ORIGIN: http://localhost:${FRONTEND_PORT:-3000}
+      NEXT_TELEMETRY_DISABLED: "1"
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/live').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  backend-tests:
+    profiles: ["test"]
+    build:
+      context: ./backend
+      target: test
+    environment: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["pytest", "-q"]
+
+  frontend-tests:
+    profiles: ["test"]
+    build:
+      context: ./frontend
+      target: test
+    command: ["npm", "test"]
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,10 @@
+fastapi==0.141.1
+uvicorn==0.52.4
+SQLAlchemy==2.0.52
+alembic==1.20.0
+psycopg[binary]==3.3.5
+pydantic-settings==2.15.0
+redis==8.1.0
+argon2-cffi==25.1.0
+openai==2.28.0
+pgvector==0.4.2
